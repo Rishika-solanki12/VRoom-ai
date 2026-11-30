@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 import { auth } from "../../lib/firebase";
+import { onAuthStateChanged } from "firebase/auth";
 import { GoogleGenAI, Modality } from "@google/genai";
 import AIAvatar from "../../components/AIAvatar";
 
@@ -183,31 +184,26 @@ export default function MockInterviewPage() {
   }, [conversationHistory]);
 
   // Check logged-in user
-  useEffect(() => {
-    const checkUser = async () => {
-      try {
-const user = auth.currentUser;
+  
+useEffect(() => {
+  const unsubscribe = onAuthStateChanged(auth, (user) => {
+    if (!user) {
+      router.replace("/login");
+      setLoading(false);
+      return;
+    }
 
-if (!user) {
-  router.replace("/login");
-  return;
-}
+    const name =
+      user.displayName ||
+      user.email?.split("@")[0] ||
+      "there";
 
-const name =
-  user.displayName ||
-  user.email?.split("@")[0] ||
-  "there";
-        setUserName(String(name).split(" ")[0]);
-      } catch (error) {
-        console.error("Session check failed:", error);
-        router.replace("/login");
-      } finally {
-        setLoading(false);
-      }
-    };
+    setUserName(String(name).split(" ")[0]);
+    setLoading(false);
+  });
 
-    checkUser();
-  }, [router]);
+  return () => unsubscribe();
+}, [router]);
 
   useEffect(() => {
     try {
