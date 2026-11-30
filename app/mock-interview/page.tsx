@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
+import { auth } from "../../lib/firebase";
 import { GoogleGenAI, Modality } from "@google/genai";
 import AIAvatar from "../../components/AIAvatar";
 
@@ -130,6 +131,7 @@ export default function MockInterviewPage() {
   const [liveError, setLiveError] = useState("");
   const [showHistory, setShowHistory] = useState(false);
   const [isFinishing, setIsFinishing] = useState(false);
+  const [remainingSeconds, setRemainingSeconds] = useState(45 * 60);
   const [hasResume, setHasResume] = useState(false);
   const [resumeProfile, setResumeProfile] = useState<any | null>(null);
   const [interviewSessions, setInterviewSessions] = useState<InterviewSession[]>(() => {
@@ -161,30 +163,40 @@ export default function MockInterviewPage() {
   const greetingSentRef = useRef(false);
   const liveConnectInProgressRef = useRef(false);
   const liveConnectedRef = useRef(false);
+  const sessionResumeHandleRef = useRef<string | null>(null);
+  const reconnectInProgressRef = useRef(false);
+  const intentionalDisconnectRef = useRef(false);
+  const liveConnectionGenerationRef = useRef(0);
+  const conversationHistoryRef = useRef<any[]>([]);
   const resumeCodingHandoffRef = useRef<InterviewCodingHandoff | null>(null);
   const interviewStartedAtRef = useRef<number | null>(null);
+  const interviewDeadlineRef = useRef<number | null>(null);
+  const autoFinishTriggeredRef = useRef(false);
   const browserSpeechRef = useRef<SpeechSynthesisUtterance | null>(null);
   const rivanVoiceRef = useRef<SpeechSynthesisVoice | null>(null);
   const rivanSpeakingRef = useRef(false);
   const ignoreRivanMicUntilRef = useRef(0);
 
+  // Keep the latest conversation available to reconnect callbacks.
+  useEffect(() => {
+    conversationHistoryRef.current = conversationHistory;
+  }, [conversationHistory]);
+
   // Check logged-in user
   useEffect(() => {
     const checkUser = async () => {
       try {
-        const { data, error } = await supabase.auth.getUser();
+const user = auth.currentUser;
 
-        if (error || !data.user) {
-          router.replace("/login");
-          return;
-        }
+if (!user) {
+  router.replace("/login");
+  return;
+}
 
-        const name =
-          data.user.user_metadata?.full_name ||
-          data.user.user_metadata?.name ||
-          data.user.email?.split("@")[0] ||
-          "there";
-
+const name =
+  user.displayName ||
+  user.email?.split("@")[0] ||
+  "there";
         setUserName(String(name).split(" ")[0]);
       } catch (error) {
         console.error("Session check failed:", error);
@@ -768,24 +780,31 @@ export default function MockInterviewPage() {
   };
 
   const disconnectLiveAssistant = async () => {
-    await stopMicrophone();
-    stopLiveAudio();
+  intentionalDisconnectRef.current = true;
 
-    try {
-      liveSessionRef.current?.close?.();
-    } catch (error) {
-      console.warn("Gemini Live close warning:", error);
-    }
+  await stopMicrophone();
+  stopLiveAudio();
 
-    liveSessionRef.current = null;
-    liveConnectInProgressRef.current = false;
-    liveConnectedRef.current = false;
-    greetingSentRef.current = false;
-    setIsLiveConnected(false);
-  };
+  try {
+    liveSessionRef.current?.close?.();
+  } catch (error) {
+    console.warn("Gemini Live close warning:", error);
+  }
 
-  const connectLiveAssistant = async () => {
-    if (liveSessionRef.current) {
+  liveSessionRef.current = null;
+  liveConnectionGenerationRef.current += 1;
+  liveConnectInProgressRef.current = false;
+  liveConnectedRef.current = false;
+  reconnectInProgressRef.current = false;
+  interviewDeadlineRef.current = null;
+
+  greetingSentRef.current = false;
+  sessionResumeHandleRef.current = null;
+
+  setIsLiveConnected(false);
+};
+  const connectLiveAssistant = async (forceReconnect = false) => {
+    if (liveSessionRef.current && !forceReconnect) {
       return liveSessionRef.current;
     }
 
@@ -808,23 +827,26 @@ export default function MockInterviewPage() {
 
     liveConnectInProgressRef.current = true;
     setLiveError("");
-    if (!resumeCodingHandoffRef.current) {
+    if (!forceReconnect && !resumeCodingHandoffRef.current) {
       setLiveMessages([]);
+      liveInputTextRef.current = "";
+      liveOutputTextRef.current = "";
+      lastAssistantMessageRef.current = "";
     }
-    liveInputTextRef.current = "";
-    liveOutputTextRef.current = "";
-    lastAssistantMessageRef.current = "";
-
+   
     try {
-      const tokenResponse = await fetch("/api/live-token", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-      });
+
+    const tokenResponse = await fetch("/api/live-token", {
+    method: "POST",
+    headers: {
+    "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        resumeHandle: sessionResumeHandleRef.current,
+      }),
+    });
 
       const tokenData = await tokenResponse.json();
-
       if (!tokenResponse.ok || !tokenData.token) {
         throw new Error(
           tokenData.error || "Unable to create Gemini Live session."
@@ -837,12 +859,22 @@ export default function MockInterviewPage() {
       });
 
       const model = tokenData.model || "gemini-3.8-live";
+      const connectionGeneration = ++liveConnectionGenerationRef.current;
 
       const session = await ai.live.connect({
         model,
         config: {
-          responseModalities: [Modality.AUDIO],
-          speechConfig: {
+            responseModalities: [Modality.AUDIO],
+
+            sessionResumption: sessionResumeHandleRef.current
+              ? { handle: sessionResumeHandleRef.current }
+              : {},
+
+            contextWindowCompression: {
+              slidingWindow: {},
+            },
+
+            speechConfig: {
             voiceConfig: {
               prebuiltVoiceConfig: {
                 voiceName: avatarGender === "female" ? "Kore" : "Orus",
@@ -928,11 +960,29 @@ CONVERSATION RULES:
         },
         callbacks: {
           onopen: () => {
+            if (connectionGeneration !== liveConnectionGenerationRef.current) return;
             liveConnectedRef.current = true;
             setIsLiveConnected(true);
             setLiveError("");
           },
           onmessage: (message: any) => {
+            if (connectionGeneration !== liveConnectionGenerationRef.current) return;
+
+            if (message?.goAway) {
+              console.warn(
+                "Gemini Live is preparing to close the session:",
+                message.goAway?.timeLeft || "time not provided"
+              );
+              void reconnectLiveAssistant();
+            }
+
+            const resumeUpdate = message?.sessionResumptionUpdate;
+
+            if (resumeUpdate?.resumable && resumeUpdate?.newHandle) {
+              sessionResumeHandleRef.current = resumeUpdate.newHandle;
+              console.log("Gemini session resume handle updated.");
+            }
+
             const serverContent = message?.serverContent;
 
             if (serverContent?.interrupted) {
@@ -1037,18 +1087,35 @@ CONVERSATION RULES:
             }
           },
           onerror: (event: any) => {
+            if (connectionGeneration !== liveConnectionGenerationRef.current) return;
             console.error("Gemini Live error:", event);
             liveConnectedRef.current = false;
-            setLiveError(event?.message || "Gemini Live connection error.");
+            setLiveError("Live connection interrupted. Reconnecting...");
             setIsLiveConnected(false);
+            void reconnectLiveAssistant();
           },
           onclose: (event: any) => {
+            if (connectionGeneration !== liveConnectionGenerationRef.current) return;
             console.warn("Gemini Live closed:", event?.reason || "closed");
             liveConnectedRef.current = false;
             setIsLiveConnected(false);
+            void reconnectLiveAssistant();
           },
         },
       });
+
+      // Ignore a connection that completed after a manual end/restart.
+      if (
+        connectionGeneration !== liveConnectionGenerationRef.current ||
+        intentionalDisconnectRef.current
+      ) {
+        try {
+          session.close?.();
+        } catch {
+          // The stale session may already be closed.
+        }
+        throw new Error("The Live connection was cancelled.");
+      }
 
       liveSessionRef.current = session;
 
@@ -1101,6 +1168,74 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
     } finally {
       // This MUST always reset, including token/API/network failures.
       liveConnectInProgressRef.current = false;
+    }
+  };
+
+  // Reconnect Gemini Live without restarting the microphone or 45-minute timer.
+  const reconnectLiveAssistant = async () => {
+    const deadline = interviewDeadlineRef.current;
+
+    if (
+      reconnectInProgressRef.current ||
+      intentionalDisconnectRef.current ||
+      !deadline ||
+      Date.now() >= deadline
+    ) {
+      return;
+    }
+
+    reconnectInProgressRef.current = true;
+    const hadResumeHandle = Boolean(sessionResumeHandleRef.current);
+    const previousSession = liveSessionRef.current;
+
+    liveConnectedRef.current = false;
+    setIsLiveConnected(false);
+    setLiveError("Live connection interrupted. Reconnecting...");
+
+    try {
+      // Close the old socket, but do not stop the microphone or clear the timer.
+      liveSessionRef.current = null;
+      try {
+        previousSession?.close?.();
+      } catch (closeError) {
+        console.warn("Previous Gemini session close warning:", closeError);
+      }
+
+      const resumedSession = await connectLiveAssistant(true);
+
+      if (!resumedSession) {
+        throw new Error("Gemini did not return a resumed Live session.");
+      }
+
+      // If no resumable handle was issued, provide recent conversation context
+      // so the replacement session can continue without greeting again.
+      if (!hadResumeHandle) {
+        const recentHistory = conversationHistoryRef.current.slice(-20);
+        if (recentHistory.length > 0) {
+          resumedSession.sendRealtimeInput({
+            text: `The previous Live connection was interrupted. Continue the same interview; do not greet or introduce yourself again. Here is the recent conversation context:\n${JSON.stringify(recentHistory)}\nContinue naturally with one relevant next question.`,
+          });
+        }
+      }
+
+      setLiveError("");
+    } catch (error) {
+      console.error("Gemini Live reconnection failed:", error);
+      setLiveError("Reconnecting to the interviewer. Please wait...");
+    } finally {
+      reconnectInProgressRef.current = false;
+
+      // Retry if the replacement socket failed immediately after connecting.
+      window.setTimeout(() => {
+        if (
+          !liveConnectedRef.current &&
+          !intentionalDisconnectRef.current &&
+          interviewDeadlineRef.current &&
+          Date.now() < interviewDeadlineRef.current
+        ) {
+          void reconnectLiveAssistant();
+        }
+      }, 2500);
     }
   };
 
@@ -1202,6 +1337,8 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
 
     setIsInterviewReady(false);
     setLiveError("");
+    
+    intentionalDisconnectRef.current = false;
 
     try {
       const session = await connectLiveAssistant();
@@ -1213,6 +1350,10 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
       }
 
       await startMicrophone(session);
+      
+      interviewDeadlineRef.current = Date.now() + 45 * 60 * 1000;
+      autoFinishTriggeredRef.current = false;
+      
       setIsInterviewReady(true);
     } catch (error: any) {
       console.error("Unable to start Gemini Live:", error);
@@ -1271,33 +1412,40 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
     // Also save one activity row so Dashboard stats and Recent Activity use
     // the same completed interview instead of maintaining separate counters.
     try {
-      const { data: authData, error: authError } = await supabase.auth.getUser();
-      if (authError || !authData.user) {
-        console.error("Could not save interview activity: user session not found.", authError);
-        return;
-      }
+  const user = auth.currentUser;
 
-      const rawScore = finalFeedback?.overallScore;
-      const numericScore =
-        typeof rawScore === "number" && Number.isFinite(rawScore) ? rawScore : null;
+  if (!user) {
+    console.error(
+      "Could not save interview activity: Firebase user session not found."
+    );
+    return;
+  }
 
-      const { error: activityError } = await supabase.from("user_activities").insert({
-        user_id: authData.user.id,
-        activity_type: "mock_interview",
-        title: `${resolvedPracticeGoal} · ${role}`,
-        description: `${difficulty} · ${experience} · Completed interview`,
-        score: numericScore,
-        duration_minutes: durationMinutes,
-        metadata: {
-          interview_session_id: sessionId,
-          role,
-          practice_goal: resolvedPracticeGoal,
-          difficulty,
-          experience,
-          message_count: liveMessages.length,
-        },
-        created_at: createdAt,
-      });
+  const rawScore = finalFeedback?.overallScore;
+  const numericScore =
+    typeof rawScore === "number" && Number.isFinite(rawScore)
+      ? rawScore
+      : null;
+
+  const { error: activityError } = await supabase
+    .from("user_activities")
+    .insert({
+      firebase_uid: user.uid,
+      activity_type: "mock_interview",
+      title: `${resolvedPracticeGoal} · ${role}`,
+      description: `${difficulty} · ${experience} · Completed interview`,
+      score: numericScore,
+      duration_minutes: durationMinutes,
+      metadata: {
+        interview_session_id: sessionId,
+        role,
+        practice_goal: resolvedPracticeGoal,
+        difficulty,
+        experience,
+        message_count: liveMessages.length,
+      },
+      created_at: createdAt,
+    });
 
       if (activityError) {
         console.error("Could not save interview activity:", activityError);
@@ -1312,6 +1460,7 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
   const finishInterview = async () => {
     if (isFinishing) return;
 
+    intentionalDisconnectRef.current = true;
     setIsFinishing(true);
     setLiveError("");
 
@@ -1376,6 +1525,32 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
       setIsFinishing(false);
     }
   };
+   
+  // 45-minute interview countdown.
+    useEffect(() => {
+      if (!isInterviewReady || isCompleted || isFinishing) return;
+      if (!interviewDeadlineRef.current) return;
+
+      const updateTimer = () => {
+        const remaining = Math.max(
+          0,
+          Math.ceil((interviewDeadlineRef.current! - Date.now()) / 1000)
+        );
+
+        setRemainingSeconds(remaining);
+
+        if (remaining === 0 && !autoFinishTriggeredRef.current) {
+          autoFinishTriggeredRef.current = true;
+          void finishInterview();
+        }
+      };
+
+      updateTimer();
+
+      const timerInterval = window.setInterval(updateTimer, 1000);
+
+      return () => window.clearInterval(timerInterval);
+    }, [isInterviewReady, isCompleted, isFinishing]);
 
   // Exit interview.
   const exitInterview = () => {
@@ -2207,6 +2382,15 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
                     <span className="h-2 w-2 rounded-full bg-emerald-400" />
                     Live
                   </span>
+                                    <span className="rounded-full border border-amber-400/20 bg-amber-400/10 px-3 py-1.5 text-sm font-bold tabular-nums text-amber-300">
+                    {`${Math.floor(remainingSeconds / 60)
+                      .toString()
+                      .padStart(2, "0")}:${(remainingSeconds % 60)
+                      .toString()
+                      .padStart(2, "0")}`}
+                  </span>
+
+
                   <button
                     onClick={() => void finishInterview()}
                     disabled={isFinishing}
