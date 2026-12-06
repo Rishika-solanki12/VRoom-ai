@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
+import { auth } from "../../lib/firebase";
 import { GoogleGenAI, Modality } from "@google/genai";
 import AIAvatar from "../../components/AIAvatar";
 
@@ -173,19 +174,17 @@ export default function CommunicationPracticePage() {
   useEffect(() => {
     const checkUser = async () => {
       try {
-        const { data, error } = await supabase.auth.getUser();
+const user = auth.currentUser;
 
-        if (error || !data.user) {
-          router.replace("/login");
-          return;
-        }
+if (!user) {
+  router.replace("/login");
+  return;
+}
 
-        const name =
-          data.user.user_metadata?.full_name ||
-          data.user.user_metadata?.name ||
-          data.user.email?.split("@")[0] ||
-          "there";
-
+const name =
+  user.displayName ||
+  user.email?.split("@")[0] ||
+  "there";
         setUserName(String(name).split(" ")[0]);
       } catch (error) {
         console.error("Session check failed:", error);
@@ -1331,18 +1330,27 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
     // Also save one activity row so Dashboard stats and Recent Activity use
     // the same completed interview instead of maintaining separate counters.
     try {
-      const { data: authData, error: authError } = await supabase.auth.getUser();
-      if (authError || !authData.user) {
-        console.error("Could not save interview activity: user session not found.", authError);
-        return;
-      }
+const user = auth.currentUser;
 
+if (!user) {
+  console.error(
+    "Could not save interview activity: Firebase user session not found."
+  );
+  return;
+}
       const rawScore = finalFeedback?.overallScore;
       const numericScore =
         typeof rawScore === "number" && Number.isFinite(rawScore) ? rawScore : null;
+      
+      const token = await user.getIdToken();
+      const tokenPayload = JSON.parse(atob(token.split(".")[1]));
+
+      console.log("Firebase UID:", user.uid);
+      console.log("Token sub:", tokenPayload.sub);
+      console.log("Token aud:", tokenPayload.aud);
 
       const { error: activityError } = await supabase.from("user_activities").insert({
-        user_id: authData.user.id,
+        firebase_uid: user.uid,
         activity_type: "communication_practice",
         title: `${resolvedPracticeGoal} Communication Practice`,
         description: `${difficulty} · Completed communication practice`,
@@ -1359,9 +1367,26 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
         created_at: createdAt,
       });
 
-      if (activityError) {
-        console.error("Could not save interview activity:", activityError);
-      }
+      
+  if (activityError) {
+  console.error("USER ACTIVITIES INSERT FAILED");
+  console.error("Error object:", activityError);
+  console.error("Error JSON:", JSON.stringify(activityError));
+  console.error("Error message:", activityError?.message);
+  console.error("Error details:", activityError?.details);
+  console.error("Error hint:", activityError?.hint);
+  console.error("Error code:", activityError?.code);
+
+  alert(
+    `Activity save failed:\n\n` +
+      `Code: ${activityError?.code || "unknown"}\n` +
+      `Message: ${activityError?.message || "unknown"}\n` +
+      `Details: ${activityError?.details || "unknown"}\n` +
+      `Hint: ${activityError?.hint || "unknown"}`
+  );
+}
+
+     
     } catch (activitySaveError) {
       console.error("Could not save interview activity:", activitySaveError);
     } finally {
