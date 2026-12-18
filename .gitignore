@@ -51,3 +51,5 @@ vr-storytoon/backend/.env
 vr-storytoon/backend/.env.*
 vr-storytoon/generated/
 vr-storytoon/backend/generated/
+backend/services/local_ltx/venv/
+backend/services/local_ltx/venv_gpu/

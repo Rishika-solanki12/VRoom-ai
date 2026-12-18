@@ -184,23 +184,31 @@ export default function MockInterviewPage() {
   }, [conversationHistory]);
 
   // Check logged-in user
-  
 useEffect(() => {
-  const unsubscribe = onAuthStateChanged(auth, (user) => {
-    if (!user) {
-      router.replace("/login");
+  const unsubscribe = onAuthStateChanged(
+    auth,
+    (user) => {
+      console.log("MOCK INTERVIEW AUTH USER:", user?.uid || null);
+
+      if (!user) {
+        setLoading(false);
+        router.replace("/login");
+        return;
+      }
+
+      const name =
+        user.displayName ||
+        user.email?.split("@")[0] ||
+        "there";
+
+      setUserName(String(name).split(" ")[0]);
       setLoading(false);
-      return;
+    },
+    (error) => {
+      console.error("MOCK INTERVIEW AUTH ERROR:", error);
+      setLoading(false);
     }
-
-    const name =
-      user.displayName ||
-      user.email?.split("@")[0] ||
-      "there";
-
-    setUserName(String(name).split(" ")[0]);
-    setLoading(false);
-  });
+  );
 
   return () => unsubscribe();
 }, [router]);
@@ -1157,7 +1165,7 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
             : practiceGoal;
 
         session.sendRealtimeInput({
-          text: `Start the voice session now. This is the ONLY greeting for the entire session. Say naturally: "Hi ${userName}, I'm ${avatarName}, your VRoom AI interviewer. Today we'll practice ${selectedGoal} for the ${activeRole} role. Ready to begin?" Then WAIT for the user's response. After this, NEVER say hello/hi again and NEVER introduce yourself again unless the user explicitly asks your name. If the user says yes, start, okay, let's practice, or gives a clear related instruction, immediately begin with exactly ONE relevant question/task for the selected practice mode. Do not ask "How can I help you?" and do not ask the user to choose a practice topic again. If the user gives another clear request, follow that request instead.`,
+          text: `Start the voice session now. This is the ONLY greeting for the entire session. Say naturally: "Hi! I'm ${avatarName}, your VRoom AI interviewer. Today we'll practice ${selectedGoal} for the ${activeRole} role. Ready to begin?" Then WAIT for the user's response. After this, NEVER say hello/hi again and NEVER introduce yourself again unless the user explicitly asks your name. If the user says yes, start, okay, let's practice, or gives a clear related instruction, immediately begin with exactly ONE relevant question/task for the selected practice mode. Do not ask "How can I help you?" and do not ask the user to choose a practice topic again. If the user gives another clear request, follow that request instead.`,
         });
       }
       return session;
@@ -1423,6 +1431,20 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
       ? rawScore
       : null;
 
+
+      const currentUser = auth.currentUser;
+
+if (currentUser) {
+  const token = await currentUser.getIdToken(true);
+  const payload = JSON.parse(atob(token.split(".")[1]));
+
+  console.log("FIREBASE TOKEN CHECK:", {
+    uid: payload.sub,
+    role: payload.role,
+    issuer: payload.iss,
+    email: payload.email,
+  });
+}
   const { error: activityError } = await supabase
     .from("user_activities")
     .insert({
@@ -1444,8 +1466,20 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
     });
 
       if (activityError) {
-        console.error("Could not save interview activity:", activityError);
-      }
+  console.error("USER ACTIVITIES INSERT FAILED");
+  console.error("Error message:", activityError.message);
+  console.error("Error details:", activityError.details);
+  console.error("Error hint:", activityError.hint);
+  console.error("Error code:", activityError.code);
+
+  alert(
+    `Activity save failed:\n\n` +
+    `Code: ${activityError.code || "unknown"}\n` +
+    `Message: ${activityError.message || "unknown"}\n` +
+    `Details: ${activityError.details || "unknown"}\n` +
+    `Hint: ${activityError.hint || "unknown"}`
+  );
+}
     } catch (activitySaveError) {
       console.error("Could not save interview activity:", activitySaveError);
     } finally {
@@ -2486,7 +2520,7 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
                         🎙️
                       </div>
                       <h2 className="text-2xl font-bold">
-                        Hi {userName}, I’m listening.
+                        Hi, I’m listening.
                       </h2>
                       <p className="mt-3 max-w-md text-sm leading-6 text-gray-500">
                         Start speaking. You can ask for interview practice, another

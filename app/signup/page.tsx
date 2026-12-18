@@ -1,7 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { supabase } from "@/lib/supabase";
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  updateProfile,
+} from "firebase/auth";
+import { auth } from "@/lib/firebase";
 
 export default function SignupPage() {
   const [name, setName] = useState("");
@@ -13,24 +18,34 @@ export default function SignupPage() {
     e.preventDefault();
     setMessage("Creating account...");
 
-    const { error } = await supabase.auth.signUp({
-      email: email.trim(),
-      password,
-      options: {
-        data: {
-          full_name: name.trim(),
-        },
-         emailRedirectTo: `${window.location.origin}/login?verified=true`,      },
-    });
+    try {
+      const cleanName = name.trim();
+      const cleanEmail = email.trim();
 
-    if (error) {
-      setMessage(error.message);
-      return;
+      const userCredential = await createUserWithEmailAndPassword(
+        auth,
+        cleanEmail,
+        password
+      );
+
+      const user = userCredential.user;
+
+      // Save user's name in Firebase profile
+      if (cleanName) {
+        await updateProfile(user, {
+          displayName: cleanName,
+        });
+      }
+
+      // Send verification email
+      await sendEmailVerification(user);
+
+      setMessage(
+        "Account created! Please check your email and click the verification link before logging in."
+      );
+    } catch (error: any) {
+      setMessage(error?.message || "Something went wrong. Please try again.");
     }
-
-    setMessage(
-      "Account created! Please check your email and click the verification link."
-    );
   }
 
   return (

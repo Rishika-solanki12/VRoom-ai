@@ -3,8 +3,13 @@ import { NextResponse } from "next/server";
 
 const LIVE_MODEL = "gemini-3.8-live";
 
-export async function POST() {
+export async function POST(request: Request) {
   try {
+    const body = await request.json().catch(() => ({}));
+    const resumeHandle =
+      typeof body?.resumeHandle === "string"
+        ? body.resumeHandle.trim()
+        : "";
     const apiKey = process.env.GEMINI_API_KEY;
 
     if (!apiKey) {
@@ -41,8 +46,15 @@ export async function POST() {
 
           config: {
             responseModalities: [Modality.AUDIO],
-            sessionResumption: {},
-          },
+
+            sessionResumption: resumeHandle
+              ? { handle: resumeHandle }
+              : {},
+
+            contextWindowCompression: {
+              slidingWindow: {},
+            },
+         },
         },
       },
     });

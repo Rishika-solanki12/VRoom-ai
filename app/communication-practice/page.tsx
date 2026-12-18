@@ -1,6 +1,6 @@
 
 "use client";
-
+import { onAuthStateChanged } from "firebase/auth";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
@@ -170,33 +170,33 @@ export default function CommunicationPracticePage() {
   const rivanSpeakingRef = useRef(false);
   const ignoreRivanMicUntilRef = useRef(0);
 
-  // Check logged-in user
-  useEffect(() => {
-    const checkUser = async () => {
-      try {
-const user = auth.currentUser;
 
-if (!user) {
-  router.replace("/login");
-  return;
-}
+// Check logged-in user safely
+useEffect(() => {
+  const unsubscribe = onAuthStateChanged(
+    auth,
+    (user) => {
+      if (user) {
+        const name =
+          user.displayName ||
+          user.email?.split("@")[0] ||
+          "there";
 
-const name =
-  user.displayName ||
-  user.email?.split("@")[0] ||
-  "there";
         setUserName(String(name).split(" ")[0]);
-      } catch (error) {
-        console.error("Session check failed:", error);
-        router.replace("/login");
-      } finally {
         setLoading(false);
+      } else {
+        setLoading(false);
+        router.replace("/login");
       }
-    };
+    },
+    (error) => {
+      console.error("Firebase auth error:", error);
+      setLoading(false);
+    }
+  );
 
-    checkUser();
-  }, [router]);
-
+  return () => unsubscribe();
+}, [router]);
   useEffect(() => {
     try {
       localStorage.setItem("vroom-avatar-gender", avatarGender);
@@ -1153,7 +1153,7 @@ ${resumeHandoff.submissionSummary || "No submission summary."}\n\n${previousCont
             : practiceGoal;
 
         session.sendRealtimeInput({
-          text: `Start the voice session now. This is the ONLY greeting for the entire session. Say naturally: "Hi ${userName}, I'm ${avatarName}, your VRoom AI communication coach. Today we'll practice ${selectedGoal} in the ${activeRole} context. Ready to begin?" Then WAIT for the user's response. After this, NEVER say hello/hi again and NEVER introduce yourself again unless the user explicitly asks your name. If the user says yes, start, okay, let's practice, or gives a clear related instruction, immediately begin with exactly ONE relevant question/task for the selected practice mode. Do not ask "How can I help you?" and do not ask the user to choose a practice topic again. If the user gives another clear request, follow that request instead.`,
+          text: `Start the voice session now. This is the ONLY greeting for the entire session. Say naturally: "Hi! I'm ${avatarName}, your VRoom AI communication coach. Today we'll practice ${selectedGoal} in the ${activeRole} context. Ready to begin?" Then WAIT for the user's response. After this, NEVER say hello/hi again and NEVER introduce yourself again unless the user explicitly asks your name. If the user says yes, start, okay, let's practice, or gives a clear related instruction, immediately begin with exactly ONE relevant question/task for the selected practice mode. Do not ask "How can I help you?" and do not ask the user to choose a practice topic again. If the user gives another clear request, follow that request instead.`,
         });
       }
       return session;
@@ -2288,7 +2288,7 @@ if (!user) {
                           🎙️
                         </div>
                         <h2 className="text-2xl font-bold">
-                          Hi {userName}, I’m listening.
+                          Hi, I’m listening.
                         </h2>
                         <p className="mt-3 max-w-md text-sm leading-6 text-gray-500">
                           Start speaking. You can ask for interview practice, another
